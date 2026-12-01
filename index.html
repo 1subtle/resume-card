@@ -30,13 +30,20 @@
         return;
       }
       const ticket = invitation[1];
+      let key;
+      async function readFile(file) {
+        const response = await fetch(file);
+        if (!response.ok) throw new Error('File unavailable');
+        const data = new Uint8Array(await response.arrayBuffer());
+        return crypto.subtle.decrypt({name: 'AES-GCM', iv: data.subarray(0, 12)}, key, data.subarray(12));
+      }
+      async function objectURL(file, type) {
+        return URL.createObjectURL(new Blob([await readFile(file)], {type}));
+      }
       try {
         const rawKey = atob(ticket.replace(/-/g, '+').replace(/_/g, '/') + '=');
-        const key = await crypto.subtle.importKey('raw', Uint8Array.from(rawKey, c => c.charCodeAt(0)), 'AES-GCM', false, ['decrypt']);
-        const response = await fetch('./profile.bin');
-        if (!response.ok) throw new Error('Profile unavailable');
-        const data = new Uint8Array(await response.arrayBuffer());
-        const plain = await crypto.subtle.decrypt({name: 'AES-GCM', iv: data.subarray(0, 12)}, key, data.subarray(12));
+        key = await crypto.subtle.importKey('raw', Uint8Array.from(rawKey, c => c.charCodeAt(0)), 'AES-GCM', false, ['decrypt']);
+        const plain = await readFile('page.bin');
         const markup = new TextDecoder().decode(plain);
         document.open();
         document.write(markup);
@@ -47,7 +54,7 @@
       }
 
       // Keep the invitation in the address when a reader navigates or shares a section.
-      const jumpLinks = document.querySelectorAll('a[href^="#"]');
+      const jumpLinks = document.querySelectorAll('a[href^="#"]:not(#save-original)');
       function showSection() {
         const id = location.hash.slice(1).split('.')[1];
         const section = document.getElementById(id || 'top');
@@ -68,10 +75,51 @@
       window.addEventListener('hashchange', showSection);
       if (invitation[2]) requestAnimationFrame(showSection);
 
+      async function loadPicture(img) {
+        try {
+          img.src = await objectURL(img.dataset.asset, img.dataset.mime);
+        } catch {
+          img.addEventListener('click', () => loadPicture(img), {once: true});
+        }
+      }
+      const pictures = document.querySelectorAll('img[data-asset]');
+      if ('IntersectionObserver' in window) {
+        const observer = new IntersectionObserver(entries => {
+          for (const entry of entries) if (entry.isIntersecting) {
+            observer.unobserve(entry.target);
+            loadPicture(entry.target);
+          }
+        }, {rootMargin: '300px'});
+        pictures.forEach(img => observer.observe(img));
+      } else {
+        pictures.forEach(loadPicture);
+      }
+      if (window.devicePixelRatio > 1) {
+        objectURL('type-large.bin', 'image/png').then(url => {
+          document.documentElement.style.setProperty('--times-high', 'url(' + url + ')');
+        }).catch(() => {}); // The embedded lower-resolution type remains usable.
+      }
+
       const pdfLink = document.getElementById('save-original');
-      const data = pdfLink.getAttribute('href').split(',')[1];
-      const pdf = Uint8Array.from(atob(data), c => c.charCodeAt(0));
-      pdfLink.href = URL.createObjectURL(new Blob([pdf], {type: 'application/pdf'}));
+      pdfLink.hash = ticket + '.full-resume';
+      const label = pdfLink.textContent;
+      let fetchingPDF = false;
+      pdfLink.addEventListener('click', async event => {
+        if (pdfLink.protocol === 'blob:') return;
+        event.preventDefault();
+        if (fetchingPDF) return;
+        fetchingPDF = true;
+        pdfLink.textContent = '正在准备原版 PDF…';
+        try {
+          pdfLink.href = await objectURL('resume-file.bin', 'application/pdf');
+          pdfLink.textContent = label;
+          pdfLink.click();
+        } catch {
+          pdfLink.textContent = '重新获取原版 PDF';
+        } finally {
+          fetchingPDF = false;
+        }
+      });
     })();
   </script>
 </body>
